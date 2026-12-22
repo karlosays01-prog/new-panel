@@ -1126,25 +1126,37 @@
           <div class="two-col">
             <div class="card card-glow">
               <div class="card-hdr">
-                <div class="card-hdr-title">Client APK Gate (keys/panel_lock)</div>
-                <span id="srvLockPill" class="st-pill st-active">UNLOCKED</span>
+                <div class="card-hdr-title">🔴 Master APK Kill-Switch (Stop Entire APK)</div>
+                <span id="srvLockPill" class="st-pill st-active">RUNNING</span>
               </div>
               <p style="font-size:13px; color:var(--muted); margin-bottom:16px; line-height:1.5;">
-                When locked, all NEW PANEL APK clients are blocked from logging in until unlocked.
+                Isko <strong>STOP</strong> karne par pura APK band ho jayega — koi bhi login nahi ho payega aur <strong>newpanel.vipsite.in par ek bhi request nahi jayegi</strong>.
               </p>
-              <button id="srvToggleLockBtn" class="btn btn-sky" onclick="toggleClientLock()">🔒 Lock All Client APKs</button>
+              <button id="srvToggleLockBtn" class="btn btn-danger" onclick="toggleClientLock()">🛑 STOP ENTIRE APK</button>
             </div>
 
             <div class="card">
               <div class="card-hdr">
-                <div class="card-hdr-title">Maintenance &amp; Exports</div>
-                <span id="srvLatencyPill" class="card-hdr-meta">-- ms</span>
+                <div class="card-hdr-title">🌐 newpanel.vipsite.in API Bridge</div>
+                <span id="srvVipPill" class="st-pill st-active">ENABLED</span>
               </div>
-              <div style="display:flex; flex-direction:column; gap:10px;">
-                <button class="btn btn-ghost" onclick="exportAllKeys('txt')">📋 Copy All Keys (user:pass list)</button>
-                <button class="btn btn-ghost" onclick="exportAllKeys('json')">⬇ Download Backup JSON</button>
-                <button id="srvCleanExpBtn" class="btn btn-danger" onclick="deleteExpired()">🧹 Delete All Expired Keys</button>
-              </div>
+              <p style="font-size:13px; color:var(--muted); margin-bottom:16px; line-height:1.5;">
+                Sirf <code>newpanel.vipsite.in</code> ko block karna hai (aur Firebase keys chalu rakhni hain), toh isse OFF kar de — APK wahan koi call nahi bhejega.
+              </p>
+              <button id="srvToggleVipBtn" class="btn btn-ghost" onclick="toggleVipsiteBridge()">⛔ Block newpanel.vipsite.in Requests</button>
+            </div>
+          </div>
+
+          <div class="card" style="margin-top:18px;">
+            <div class="card-hdr">
+              <div class="card-hdr-title">Maintenance &amp; Exports</div>
+              <span id="srvLatencyPill" class="card-hdr-meta">-- ms</span>
+            </div>
+            <div style="display:flex; gap:10px; flex-wrap:wrap;">
+              <button class="btn btn-ghost" onclick="exportAllKeys('txt')">📋 Copy All Keys (user:pass list)</button>
+              <button class="btn btn-ghost" onclick="exportAllKeys('json')">⬇ Download Backup JSON</button>
+              <button id="srvCleanExpBtn" class="btn btn-danger" onclick="deleteExpired()">🧹 Delete All Expired Keys</button>
+              <button id="srvRemoveAllBtn" class="btn btn-danger" onclick="startRemoveAllFlow()">☢ Remove All Keys (4-Step Confirm)</button>
             </div>
           </div>
         </section>
@@ -1248,6 +1260,30 @@
     </div>
   </div>
 
+  <!-- 4-Step Timed Remove All Keys Modal -->
+  <div id="removeAllModal" class="modal-backdrop">
+    <div class="modal" style="border-color:rgba(239,68,68,0.5);">
+      <div class="modal-hdr">
+        <h3 style="font-size:15px; color:#fca5a5;">☢ Remove All Keys — Step <span id="raStepNum">1</span> / 4</h3>
+        <button class="btn btn-ghost btn-xs" onclick="cancelRemoveAll()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="raMsg" style="font-size:14px; font-weight:700; color:#fff; line-height:1.55;"></div>
+        <div id="raSub" style="font-size:12.5px; color:var(--muted); line-height:1.5;"></div>
+        <div style="display:flex; gap:6px; margin-top:4px;">
+          <span id="raDot1" class="w-tag">1</span>
+          <span id="raDot2" class="w-tag">2</span>
+          <span id="raDot3" class="w-tag">3</span>
+          <span id="raDot4" class="w-tag">4</span>
+        </div>
+      </div>
+      <div class="modal-ftr">
+        <button class="btn btn-ghost btn-sm" onclick="cancelRemoveAll()">Cancel (Nahi)</button>
+        <button id="raConfirmBtn" class="btn btn-danger btn-sm" disabled onclick="advanceRemoveAllStep()">Wait 3s...</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast"></div>
 
   <script>
@@ -1274,6 +1310,7 @@
     let workersCache = {};
     let vaultCache = {};
     let clientLocked = false;
+    let vipsiteEnabled = true;
     let lastLatencyMs = 0;
     let activePage = 'dashboard';
     let keysSubTab = 'keys';
@@ -1517,7 +1554,11 @@
       document.getElementById('sumMaker').textContent = sessionLabel;
       document.getElementById('genSubmitBtn').disabled = !hasPerm('can_create');
       document.getElementById('srvToggleLockBtn').disabled = !hasPerm('can_lock_app');
+      const tvBtn = document.getElementById('srvToggleVipBtn');
+      if (tvBtn) tvBtn.disabled = !hasPerm('can_lock_app');
       document.getElementById('srvCleanExpBtn').disabled = !hasPerm('can_delete');
+      const raBtn = document.getElementById('srvRemoveAllBtn');
+      if (raBtn) raBtn.disabled = !hasPerm('can_delete');
 
       if (!isOwner && activePage === 'workers') goPage('dashboard');
     }
@@ -1527,9 +1568,11 @@
         const data = await fbReq('/keys');
         keysCache = {};
         clientLocked = false;
+        vipsiteEnabled = true;
         if (data && typeof data === 'object') {
           for (const [k, v] of Object.entries(data)) {
             if (k === 'panel_lock') { clientLocked = (v === true); continue; }
+            if (k === 'vipsite_enabled') { vipsiteEnabled = (v !== false); continue; }
             if (v && typeof v === 'object') keysCache[k] = v;
           }
         }
@@ -2321,9 +2364,18 @@
     function renderServerPage() {
       const pill = document.getElementById('srvLockPill');
       const btn = document.getElementById('srvToggleLockBtn');
-      pill.textContent = clientLocked ? 'LOCKED' : 'UNLOCKED';
+      pill.textContent = clientLocked ? 'STOPPED' : 'RUNNING';
       pill.className = `st-pill ${clientLocked ? 'st-expired' : 'st-active'}`;
-      btn.textContent = clientLocked ? '🔓 Unlock All Client APKs' : '🔒 Lock All Client APKs';
+      btn.textContent = clientLocked ? '▶ RESUME APK ACCESS' : '🛑 STOP ENTIRE APK';
+      btn.className = `btn ${clientLocked ? 'btn-sky' : 'btn-danger'}`;
+
+      const vp = document.getElementById('srvVipPill');
+      const vb = document.getElementById('srvToggleVipBtn');
+      if (vp && vb) {
+        vp.textContent = vipsiteEnabled ? 'ENABLED' : 'BLOCKED';
+        vp.className = `st-pill ${vipsiteEnabled ? 'st-active' : 'st-expired'}`;
+        vb.textContent = vipsiteEnabled ? '⛔ Block newpanel.vipsite.in Requests' : '✅ Allow newpanel.vipsite.in Keys';
+      }
       document.getElementById('srvLatencyPill').textContent = `${lastLatencyMs || 28} ms`;
     }
     async function toggleClientLock() {
@@ -2333,7 +2385,15 @@
       clientLocked = next;
       updateGlobalBadges();
       renderServerPage();
-      showToast(next ? 'Client APKs LOCKED' : 'Client APKs UNLOCKED');
+      showToast(next ? 'APK STOPPED — Zero API requests allowed!' : 'APK Resumed');
+    }
+    async function toggleVipsiteBridge() {
+      if (!hasPerm('can_lock_app')) return showToast('Permission denied');
+      const next = !vipsiteEnabled;
+      await fbReq('/keys/vipsite_enabled', 'PUT', next);
+      vipsiteEnabled = next;
+      renderServerPage();
+      showToast(next ? 'newpanel.vipsite.in bridge enabled' : 'newpanel.vipsite.in BLOCKED (zero calls)');
     }
     async function deleteExpired() {
       if (!hasPerm('can_delete')) return showToast('Permission denied');
@@ -2361,6 +2421,78 @@
     }
 
     /* ==================== 8. ACCOUNT & SECURITY ==================== */
+    let raStep = 0;
+    let raTimer = null;
+    const RA_STEPS = [
+      { msg: 'Sach mein saari keys delete karni hain?', sub: 'Confirmation 1/4: Isse sabhi keys remove ho jayengi. Galti se click hua hai toh Cancel daba de.' },
+      { msg: 'Phir se confirm kar — sach mein karu?', sub: 'Confirmation 2/4: Active, Unused aur Expired sabhi keys delete ho jayengi.' },
+      { msg: 'Aakhri chetavni — kya tu 100% sure hai?', sub: 'Confirmation 3/4: Delete hone ke baad keys recover nahi hongi (pehle Backup JSON download kar sakta hai).' },
+      { msg: 'FINAL CONFIRM: Abhi sab keys permanently delete karein?', sub: 'Confirmation 4/4: Confirm dabate hi saari keys turant remove ho jayengi!' }
+    ];
+
+    function startRemoveAllFlow() {
+      if (!hasPerm('can_delete')) return showToast('Permission denied');
+      raStep = 0;
+      document.getElementById('removeAllModal').classList.add('show');
+      renderRemoveAllStep();
+    }
+
+    function cancelRemoveAll() {
+      clearInterval(raTimer);
+      raTimer = null;
+      document.getElementById('removeAllModal').classList.remove('show');
+    }
+
+    function renderRemoveAllStep() {
+      clearInterval(raTimer);
+      const info = RA_STEPS[raStep];
+      document.getElementById('raStepNum').textContent = String(raStep + 1);
+      document.getElementById('raMsg').textContent = info.msg;
+      document.getElementById('raSub').textContent = info.sub;
+      for (let i = 1; i <= 4; i++) {
+        const d = document.getElementById('raDot' + i);
+        d.style.background = i <= (raStep + 1) ? 'rgba(239,68,68,0.28)' : 'rgba(31,182,255,0.08)';
+        d.style.color = i <= (raStep + 1) ? '#fca5a5' : '#7f97b8';
+      }
+      const btn = document.getElementById('raConfirmBtn');
+      let left = 3;
+      btn.disabled = true;
+      btn.textContent = `Wait ${left}s...`;
+      raTimer = setInterval(() => {
+        left--;
+        if (left > 0) {
+          btn.textContent = `Wait ${left}s...`;
+        } else {
+          clearInterval(raTimer);
+          raTimer = null;
+          btn.disabled = false;
+          btn.textContent = raStep < 3 ? `Confirm (${raStep + 1}/4)` : '☢ CONFIRM REMOVE ALL';
+        }
+      }, 1000);
+    }
+
+    async function advanceRemoveAllStep() {
+      if (raStep < 3) {
+        raStep++;
+        renderRemoveAllStep();
+        return;
+      }
+      cancelRemoveAll();
+      try {
+        if (sessionRole === 'owner') {
+          await fbReq('/keys', 'PUT', { panel_lock: clientLocked, vipsite_enabled: vipsiteEnabled });
+        } else {
+          for (const k of Object.keys(keysCache)) {
+            await fbReq(`/keys/${encodeURIComponent(k)}`, 'DELETE');
+          }
+        }
+        showToast('All Firebase keys removed!');
+        await refreshAll();
+      } catch (err) {
+        showToast('Remove failed: ' + err.message);
+      }
+    }
+
     function renderSecurityPage() {
       document.getElementById('secIdentity').value = currentUser ? `${sessionLabel} (${currentUser.email})` : 'Not signed in';
       document.getElementById('secRolePill').textContent = sessionRole === 'owner' ? '👑 MAIN OWNER' : '🛡 ADMIN';
